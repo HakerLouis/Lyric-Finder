@@ -23,11 +23,17 @@ public class Main {
             System.out.println("Artist not found.");
             return;
         }
-        System.out.println("Artist ID: " + artistId);
 
         ArrayList<Song> songs = getTopSongs(artistId, 20);
-        for (Song song : songs) {
-            System.out.println(song.getPopularityRank() + ". " + song.getTitle());
+
+        // Test: print the lyrics of the most popular song
+        Song first = songs.get(0);
+        System.out.println("Lyrics for: " + first.getTitle() + " by " + first.getArtist());
+        String lyrics = getLyrics(first);
+        if (lyrics.isEmpty()) {
+            System.out.println("No lyrics found.");
+        } else {
+            System.out.println(lyrics);
         }
     }
 
@@ -75,9 +81,39 @@ public class Main {
         int rank = 1;
         for (JsonElement element : songList) {
             JsonObject s = element.getAsJsonObject();
-            songs.add(new Song(s.get("title").getAsString(), s.get("url").getAsString(), rank));
+            String title = s.get("title").getAsString();
+            String mainArtist = s.getAsJsonObject("primary_artist").get("name").getAsString();
+            String url = s.get("url").getAsString();
+            songs.add(new Song(title, mainArtist, url, rank));
             rank++;
         }
         return songs;
+    }
+
+    // Asks LRCLIB for a song's lyrics (returns "" if none found)
+    static String getLyrics(Song song) throws Exception {
+        // Remove things like "(Ft. Future)" from the title so LRCLIB can match it
+        String title = song.getTitle().replaceAll("\\s*\\(.*?\\)", "").trim();
+
+        String url = "https://lrclib.net/api/search?track_name="
+                + URLEncoder.encode(title, StandardCharsets.UTF_8)
+                + "&artist_name=" + URLEncoder.encode(song.getArtist(), StandardCharsets.UTF_8);
+
+        HttpRequest request = HttpRequest.newBuilder()
+                .uri(URI.create(url))
+                .header("User-Agent", "Lyric-Finder (github.com/HakerLouis/Lyric-Finder)")
+                .GET()
+                .build();
+        HttpResponse<String> response = client.send(request, HttpResponse.BodyHandlers.ofString());
+
+        // LRCLIB returns a list of matches; use the first one that has lyrics
+        JsonArray results = JsonParser.parseString(response.body()).getAsJsonArray();
+        for (JsonElement result : results) {
+            JsonObject r = result.getAsJsonObject();
+            if (r.has("plainLyrics") && !r.get("plainLyrics").isJsonNull()) {
+                return r.get("plainLyrics").getAsString();
+            }
+        }
+        return "";
     }
 }
