@@ -13,10 +13,12 @@ import java.util.ArrayList;
 
 public class Main {
     static String token = System.getenv("GENIUS_ACCESS_TOKEN");
+    static String geminiKey = System.getenv("GEMINI_API_KEY");
     static HttpClient client = HttpClient.newHttpClient();
 
     public static void main(String[] args) throws Exception {
         String artist = "Lil Uzi Vert";
+        String search = "mentions cooking dope";
 
         int artistId = findArtistId(artist);
         if (artistId == -1) {
@@ -26,15 +28,17 @@ public class Main {
 
         ArrayList<Song> songs = getTopSongs(artistId, 20);
 
-        // Test: print the lyrics of the most popular song
+        // Test: ask the AI about the most popular song
         Song first = songs.get(0);
-        System.out.println("Lyrics for: " + first.getTitle() + " by " + first.getArtist());
         String lyrics = getLyrics(first);
         if (lyrics.isEmpty()) {
             System.out.println("No lyrics found.");
-        } else {
-            System.out.println(lyrics);
+            return;
         }
+
+        System.out.println("Song: " + first.getTitle());
+        System.out.println("Search: " + search);
+        System.out.println("AI says: " + askAI(lyrics, search));
     }
 
     // Sends a request to Genius and returns the JSON text
@@ -115,5 +119,44 @@ public class Main {
             }
         }
         return "";
+    }
+
+    // Asks Gemini if the lyrics match the search. Returns "YES: <line>" or "NO"
+    static String askAI(String lyrics, String search) throws Exception {
+        String prompt = "Here are song lyrics:\n\n" + lyrics
+                + "\n\nDoes this song match this search: \"" + search + "\"?"
+                + "\nReply with ONLY one of these formats:"
+                + "\nYES: <the single best matching line from the lyrics>"
+                + "\nNO";
+
+        // Build the JSON body Gemini expects: {"contents":[{"parts":[{"text": prompt}]}]}
+        JsonObject part = new JsonObject();
+        part.addProperty("text", prompt);
+        JsonArray parts = new JsonArray();
+        parts.add(part);
+        JsonObject content = new JsonObject();
+        content.add("parts", parts);
+        JsonArray contents = new JsonArray();
+        contents.add(content);
+        JsonObject body = new JsonObject();
+        body.add("contents", contents);
+
+        HttpRequest request = HttpRequest.newBuilder()
+                .uri(URI.create("https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash:generateContent"))
+                .header("Content-Type", "application/json")
+                .header("x-goog-api-key", geminiKey)
+                .POST(HttpRequest.BodyPublishers.ofString(body.toString()))
+                .build();
+        HttpResponse<String> response = client.send(request, HttpResponse.BodyHandlers.ofString());
+
+        // Dig out the AI's answer: candidates[0].content.parts[0].text
+        JsonObject json = JsonParser.parseString(response.body()).getAsJsonObject();
+        if (!json.has("candidates")) {
+            return "ERROR: " + response.body();
+        }
+        return json.getAsJsonArray("candidates").get(0).getAsJsonObject()
+                .getAsJsonObject("content")
+                .getAsJsonArray("parts").get(0).getAsJsonObject()
+                .get("text").getAsString().trim();
     }
 }
