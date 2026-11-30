@@ -14,7 +14,9 @@ I often know an artist mentioned something in one of their songs but can't remem
 ## Future Plans
 - Search across all artists instead of one at a time (e.g., "songs where Drake gets dissed")
 - Save results to a JSON file so repeat searches are instant
-- A backup lyrics source in case LRCLIB doesn't have a song
+- A backup lyrics source in case LRCLIB doesn't have the lyrics
+- Switch back to Genius for the lyrics
+- Check an artist's entire discography instead of a limited number of songs
 
 ## Tech Stack
 - Language: Java
