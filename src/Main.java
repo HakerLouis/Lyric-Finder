@@ -18,25 +18,57 @@ public class Main {
     static String geminiKey = System.getenv("GEMINI_API_KEY");
     static HttpClient client = HttpClient.newHttpClient();
 
-    public static void main(String[] args) throws Exception {
+    public static void main(String[] args) {
+        // Stop right away if the API keys aren't set up
+        if (token == null || token.isBlank() || geminiKey == null || geminiKey.isBlank()) {
+            System.out.println("Missing API keys. Set GENIUS_ACCESS_TOKEN and GEMINI_API_KEY (see README).");
+            return;
+        }
+
         Scanner scanner = new Scanner(System.in);
         System.out.println("=== Lyric Finder ===");
 
         boolean keepGoing = true;
         while (keepGoing) {
-            System.out.print("\nArtist: ");
-            String artist = scanner.nextLine().trim();
+            // 1. Ask for the artist and check it exists BEFORE asking anything else
+            String artist = "";
+            int artistId = -1;
+            while (artistId == -1) {
+                System.out.print("\nArtist: ");
+                artist = scanner.nextLine().trim();
+                if (artist.isEmpty()) {
+                    System.out.println("Artist can't be empty.");
+                    continue;
+                }
+                try {
+                    artistId = findArtistId(artist);
+                } catch (Exception e) {
+                    System.out.println("Couldn't reach Genius: " + e.getMessage());
+                    continue;
+                }
+                if (artistId == -1) {
+                    System.out.println("Artist not found. Check the spelling and try again (e.g. \"Lil Uzi Vert\").");
+                }
+            }
 
-            System.out.print("What are you looking for? (e.g. mentions standing on money): ");
-            String search = scanner.nextLine().trim();
+            // 2. Ask what they're looking for (can't be empty)
+            String search = "";
+            while (search.isEmpty()) {
+                System.out.print("What are you looking for in the lyrics? ");
+                search = scanner.nextLine().trim();
+                if (search.isEmpty()) {
+                    System.out.println("Search can't be empty.");
+                }
+            }
 
-            System.out.print("How many top songs to check? (1-50, press Enter for 20): ");
-            int count = readCount(scanner.nextLine().trim());
+            // 3. Ask how many songs to check (must be a real number from 1 to 50)
+            int count = askCount(scanner);
 
-            if (artist.isEmpty() || search.isEmpty()) {
-                System.out.println("Artist and search can't be empty.");
-            } else {
-                runSearch(artist, search, count);
+            // If anything goes wrong (no internet, bad response), show a message instead of crashing
+            try {
+                runSearch(artist, artistId, search, count);
+            } catch (Exception e) {
+                System.out.println("\nSomething went wrong: " + e.getMessage());
             }
 
             System.out.print("\nSearch again? (y/n): ");
@@ -45,31 +77,39 @@ public class Main {
         System.out.println("Bye!");
     }
 
-    // Turns what the user typed into a song count between 1 and 50 (20 if blank or invalid)
-    static int readCount(String input) {
-        try {
-            int count = Integer.parseInt(input);
-            return Math.max(1, Math.min(50, count));
-        } catch (NumberFormatException e) {
-            return 20;
+    // Keeps asking until the user types a number from 1 to 50 (or presses Enter for 20)
+    static int askCount(Scanner scanner) {
+        while (true) {
+            System.out.print("How many top songs to check? (1-50, press Enter for 20): ");
+            String input = scanner.nextLine().trim();
+            if (input.isEmpty()) {
+                return 20;
+            }
+            try {
+                int count = Integer.parseInt(input);
+                if (count >= 1 && count <= 50) {
+                    return count;
+                }
+                System.out.println("Please enter a number from 1 to 50.");
+            } catch (NumberFormatException e) {
+                System.out.println("\"" + input + "\" isn't a number. Please enter a number from 1 to 50.");
+            }
         }
     }
 
-    // Does one full search: find artist, get songs + lyrics, ask the AI, print ranked matches
-    static void runSearch(String artist, String search, int count) throws Exception {
-        int artistId = findArtistId(artist);
-        if (artistId == -1) {
-            System.out.println("Artist not found.");
-            return;
-        }
-
+    // Does one full search: get songs + lyrics, ask the AI, print ranked matches
+    static void runSearch(String artist, int artistId, String search, int count) throws Exception {
+        System.out.println("Looking up " + artist + "'s lyrics...");
         ArrayList<Song> songs = getTopSongs(artistId, count);
 
         // Get lyrics for every song, keeping only the songs that have lyrics
         ArrayList<Song> songsWithLyrics = new ArrayList<>();
         ArrayList<String> lyricsList = new ArrayList<>();
         ArrayList<String> noLyrics = new ArrayList<>();
-        for (Song song : songs) {
+        for (int i = 0; i < songs.size(); i++) {
+            Song song = songs.get(i);
+            // Progress counter: \r goes back to the start of the line so the number updates in place
+            System.out.print("\rGetting lyrics " + (i + 1) + "/" + songs.size() + "...");
             String lyrics = getLyrics(song);
             if (lyrics.isEmpty()) {
                 noLyrics.add(song.getTitle());
@@ -78,6 +118,7 @@ public class Main {
                 lyricsList.add(lyrics);
             }
         }
+        System.out.println();
 
         System.out.println("Checked " + songsWithLyrics.size() + " songs with lyrics.");
         if (!noLyrics.isEmpty()) {
@@ -90,12 +131,12 @@ public class Main {
         }
 
         // Ask the AI about ALL the songs in one request
+        System.out.println("Asking the AI...");
         String answer = askAI(buildPrompt(songsWithLyrics, lyricsList, search));
         if (answer.startsWith("ERROR")) {
             System.out.println(answer);
             return;
         }
-        System.out.println("AI raw answer:\n" + answer);
 
         // The AI answers one line per match, like "3: <matching line>"
         ArrayList<Song> matches = new ArrayList<>();
@@ -106,7 +147,22 @@ public class Main {
                 int number = Integer.parseInt(line.substring(0, line.indexOf(":")));
                 if (number >= 1 && number <= songsWithLyrics.size()) {
                     Song song = songsWithLyrics.get(number - 1);
-                    song.setMatchingLine(line.substring(line.indexOf(":") + 1).trim());
+                    if (!matches.contains(song)) {
+                        song.setMatchingLine(line.substring(line.indexOf(":") + 1).trim());
+                        matches.add(song);
+                    }
+                }
+            }
+        }
+
+        // Backup check: if the search words literally appear in a lyric line, count it even if the AI missed it
+        String keyword = getKeyword(search);
+        for (int i = 0; i < songsWithLyrics.size(); i++) {
+            Song song = songsWithLyrics.get(i);
+            if (!matches.contains(song)) {
+                String line = findLineWithKeyword(lyricsList.get(i), keyword);
+                if (line != null) {
+                    song.setMatchingLine(line);
                     matches.add(song);
                 }
             }
@@ -115,12 +171,37 @@ public class Main {
         // Sort matches from most to least popular
         matches.sort(Comparator.comparingInt(Song::getPopularityRank));
 
+        if (matches.isEmpty()) {
+            System.out.println("\nNo matching songs found.");
+            return;
+        }
+
         System.out.println("\nFound " + matches.size() + " matching songs (most popular first):");
         for (Song song : matches) {
             System.out.println("#" + song.getPopularityRank() + " " + song.getTitle() + " by " + song.getArtist());
             System.out.println("   \"" + song.getMatchingLine() + "\"");
             System.out.println("   " + song.getUrl());
         }
+    }
+
+    // Removes starter words like "mentions" so "mentions canada" becomes "canada"
+    static String getKeyword(String search) {
+        return search.toLowerCase()
+                .replaceFirst("^(songs where he |songs where she |songs that )?(mentions|mention|says|talks about|disses)\\s+", "")
+                .trim();
+    }
+
+    // Returns the first lyric line that contains the keyword (or null if none do)
+    static String findLineWithKeyword(String lyrics, String keyword) {
+        if (keyword.isEmpty()) {
+            return null;
+        }
+        for (String line : lyrics.split("\n")) {
+            if (line.toLowerCase().contains(keyword)) {
+                return line.trim();
+            }
+        }
+        return null;
     }
 
     // Sends a request to Genius and returns the JSON text
@@ -131,6 +212,13 @@ public class Main {
                 .GET()
                 .build();
         HttpResponse<String> response = client.send(request, HttpResponse.BodyHandlers.ofString());
+
+        if (response.statusCode() == 401) {
+            throw new Exception("Genius rejected your access token. Check GENIUS_ACCESS_TOKEN.");
+        }
+        if (response.statusCode() != 200) {
+            throw new Exception("Genius request failed (status " + response.statusCode() + ").");
+        }
         return response.body();
     }
 
@@ -192,6 +280,11 @@ public class Main {
                 .build();
         HttpResponse<String> response = client.send(request, HttpResponse.BodyHandlers.ofString());
 
+        // If LRCLIB has a problem, just treat it as "no lyrics" for this song
+        if (response.statusCode() != 200) {
+            return "";
+        }
+
         // LRCLIB returns a list of matches; use the first one that has lyrics
         JsonArray results = JsonParser.parseString(response.body()).getAsJsonArray();
         for (JsonElement result : results) {
@@ -245,21 +338,35 @@ public class Main {
                 .POST(HttpRequest.BodyPublishers.ofString(body.toString()))
                 .build();
 
-        // If we hit the per-minute limit (429), wait and try again
         HttpResponse<String> response = null;
         for (int attempt = 1; attempt <= 3; attempt++) {
             response = client.send(request, HttpResponse.BodyHandlers.ofString());
             if (response.statusCode() != 429) {
                 break;
             }
+            // Daily limit: waiting won't help, so stop right away
+            if (response.body().contains("per day")) {
+                return "ERROR: Daily AI limit reached. Try again tomorrow.";
+            }
+            // Per-minute limit: wait and try again
             System.out.println("Rate limit hit, waiting 20 seconds...");
             Thread.sleep(20000);
+        }
+
+        if (response.statusCode() == 429) {
+            return "ERROR: AI is busy right now. Try again in a minute.";
+        }
+        if (response.statusCode() == 400 || response.statusCode() == 403) {
+            return "ERROR: Gemini rejected the request. Check GEMINI_API_KEY.";
+        }
+        if (response.statusCode() != 200) {
+            return "ERROR: AI request failed (status " + response.statusCode() + ").";
         }
 
         // Dig out the AI's answer: candidates[0].content.parts[0].text
         JsonObject json = JsonParser.parseString(response.body()).getAsJsonObject();
         if (!json.has("candidates")) {
-            return "ERROR: " + response.body();
+            return "ERROR: AI gave no answer.";
         }
         return json.getAsJsonArray("candidates").get(0).getAsJsonObject()
                 .getAsJsonObject("content")
