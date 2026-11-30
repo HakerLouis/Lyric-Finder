@@ -11,6 +11,7 @@ import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.Scanner;
 
 public class Main {
     static String token = System.getenv("GENIUS_ACCESS_TOKEN");
@@ -18,26 +19,74 @@ public class Main {
     static HttpClient client = HttpClient.newHttpClient();
 
     public static void main(String[] args) throws Exception {
-        String artist = "Lil Uzi Vert";
-        String search = "mentions standing on money";
+        Scanner scanner = new Scanner(System.in);
+        System.out.println("=== Lyric Finder ===");
 
+        boolean keepGoing = true;
+        while (keepGoing) {
+            System.out.print("\nArtist: ");
+            String artist = scanner.nextLine().trim();
+
+            System.out.print("What are you looking for? (e.g. mentions standing on money): ");
+            String search = scanner.nextLine().trim();
+
+            System.out.print("How many top songs to check? (1-50, press Enter for 20): ");
+            int count = readCount(scanner.nextLine().trim());
+
+            if (artist.isEmpty() || search.isEmpty()) {
+                System.out.println("Artist and search can't be empty.");
+            } else {
+                runSearch(artist, search, count);
+            }
+
+            System.out.print("\nSearch again? (y/n): ");
+            keepGoing = scanner.nextLine().trim().equalsIgnoreCase("y");
+        }
+        System.out.println("Bye!");
+    }
+
+    // Turns what the user typed into a song count between 1 and 50 (20 if blank or invalid)
+    static int readCount(String input) {
+        try {
+            int count = Integer.parseInt(input);
+            return Math.max(1, Math.min(50, count));
+        } catch (NumberFormatException e) {
+            return 20;
+        }
+    }
+
+    // Does one full search: find artist, get songs + lyrics, ask the AI, print ranked matches
+    static void runSearch(String artist, String search, int count) throws Exception {
         int artistId = findArtistId(artist);
         if (artistId == -1) {
             System.out.println("Artist not found.");
             return;
         }
 
-        ArrayList<Song> songs = getTopSongs(artistId, 20);
+        ArrayList<Song> songs = getTopSongs(artistId, count);
 
         // Get lyrics for every song, keeping only the songs that have lyrics
         ArrayList<Song> songsWithLyrics = new ArrayList<>();
         ArrayList<String> lyricsList = new ArrayList<>();
+        ArrayList<String> noLyrics = new ArrayList<>();
         for (Song song : songs) {
             String lyrics = getLyrics(song);
-            if (!lyrics.isEmpty()) {
+            if (lyrics.isEmpty()) {
+                noLyrics.add(song.getTitle());
+            } else {
                 songsWithLyrics.add(song);
                 lyricsList.add(lyrics);
             }
+        }
+
+        System.out.println("Checked " + songsWithLyrics.size() + " songs with lyrics.");
+        if (!noLyrics.isEmpty()) {
+            System.out.println("No lyrics found for: " + String.join(", ", noLyrics));
+        }
+
+        if (songsWithLyrics.isEmpty()) {
+            System.out.println("Couldn't find lyrics for any of this artist's songs.");
+            return;
         }
 
         // Ask the AI about ALL the songs in one request
@@ -66,9 +115,11 @@ public class Main {
         // Sort matches from most to least popular
         matches.sort(Comparator.comparingInt(Song::getPopularityRank));
 
-        System.out.println("Found " + matches.size() + " matching songs:");
+        System.out.println("\nFound " + matches.size() + " matching songs (most popular first):");
         for (Song song : matches) {
-            System.out.println(song.getPopularityRank() + ". " + song.getTitle() + " - \"" + song.getMatchingLine() + "\"");
+            System.out.println("#" + song.getPopularityRank() + " " + song.getTitle() + " by " + song.getArtist());
+            System.out.println("   \"" + song.getMatchingLine() + "\"");
+            System.out.println("   " + song.getUrl());
         }
     }
 
@@ -155,14 +206,20 @@ public class Main {
     // Puts every song's lyrics into one numbered prompt for the AI
     static String buildPrompt(ArrayList<Song> songs, ArrayList<String> lyricsList, String search) {
         StringBuilder prompt = new StringBuilder();
+        prompt.append("You are checking song lyrics for a search.\n");
         prompt.append("Search: \"").append(search).append("\"\n\n");
+        prompt.append("Rules:\n");
+        prompt.append("- Only include a song if a line in its lyrics clearly matches the search.\n");
+        prompt.append("- Count indirect references too (nicknames, slang, or lines clearly aimed at the subject, like disses).\n");
+        prompt.append("- Do NOT guess. If you are not sure a line matches, leave the song out.\n");
+        prompt.append("- The line you quote must appear in that song's lyrics and must be the line that matches.\n\n");
         prompt.append("Below are numbered songs with their lyrics.\n\n");
         for (int i = 0; i < songs.size(); i++) {
             prompt.append("=== SONG ").append(i + 1).append(": ").append(songs.get(i).getTitle()).append(" ===\n");
             prompt.append(lyricsList.get(i)).append("\n\n");
         }
-        prompt.append("For every song that matches the search, write one line in exactly this format:\n");
-        prompt.append("<song number>: <the single best matching line from that song's lyrics>\n");
+        prompt.append("For every song that matches, write one line in exactly this format:\n");
+        prompt.append("<song number>: <the matching line from that song's lyrics>\n");
         prompt.append("Only list songs that match. If no songs match, reply with NONE.");
         return prompt.toString();
     }
