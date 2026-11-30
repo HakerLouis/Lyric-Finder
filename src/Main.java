@@ -18,6 +18,9 @@ public class Main {
     static String geminiKey = System.getenv("GEMINI_API_KEY");
     static HttpClient client = HttpClient.newHttpClient();
 
+    static final int MAX_SONGS = 300;   // most songs the user can ask for
+    static final int BATCH_SIZE = 25;   // how many songs to send to the AI at once
+
     public static void main(String[] args) {
         // Stop right away if the API keys aren't set up
         if (token == null || token.isBlank() || geminiKey == null || geminiKey.isBlank()) {
@@ -61,7 +64,7 @@ public class Main {
                 }
             }
 
-            // 3. Ask how many songs to check (must be a real number from 1 to 50)
+            // 3. Ask how many songs to check (must be a real number from 1 to MAX_SONGS)
             int count = askCount(scanner);
 
             // If anything goes wrong (no internet, bad response), show a message instead of crashing
@@ -77,27 +80,27 @@ public class Main {
         System.out.println("Bye!");
     }
 
-    // Keeps asking until the user types a number from 1 to 50 (or presses Enter for 20)
+    // Keeps asking until the user types a number from 1 to MAX_SONGS (or presses Enter for 20)
     static int askCount(Scanner scanner) {
         while (true) {
-            System.out.print("How many top songs to check? (1-50, press Enter for 20): ");
+            System.out.print("How many top songs to check? (1-" + MAX_SONGS + ", press Enter for 20): ");
             String input = scanner.nextLine().trim();
             if (input.isEmpty()) {
                 return 20;
             }
             try {
                 int count = Integer.parseInt(input);
-                if (count >= 1 && count <= 50) {
+                if (count >= 1 && count <= MAX_SONGS) {
                     return count;
                 }
-                System.out.println("Please enter a number from 1 to 50.");
+                System.out.println("Please enter a number from 1 to " + MAX_SONGS + ".");
             } catch (NumberFormatException e) {
-                System.out.println("\"" + input + "\" isn't a number. Please enter a number from 1 to 50.");
+                System.out.println("\"" + input + "\" isn't a number. Please enter a number from 1 to " + MAX_SONGS + ".");
             }
         }
     }
 
-    // Does one full search: get songs + lyrics, ask the AI, print ranked matches
+    // Does one full search: get songs + lyrics, ask the AI in batches, print ranked matches
     static void runSearch(String artist, int artistId, String search, int count) throws Exception {
         System.out.println("Looking up " + artist + "'s lyrics...");
         ArrayList<Song> songs = getTopSongs(artistId, count);
@@ -122,7 +125,7 @@ public class Main {
 
         System.out.println("Checked " + songsWithLyrics.size() + " songs with lyrics.");
         if (!noLyrics.isEmpty()) {
-            System.out.println("No lyrics found for: " + String.join(", ", noLyrics));
+            System.out.println("No lyrics found for " + noLyrics.size() + " songs: " + String.join(", ", noLyrics));
         }
 
         if (songsWithLyrics.isEmpty()) {
@@ -130,29 +133,23 @@ public class Main {
             return;
         }
 
-        // Ask the AI about ALL the songs in one request
-        System.out.println("Asking the AI...");
-        String answer = askAI(buildPrompt(songsWithLyrics, lyricsList, search));
-        if (answer.startsWith("ERROR")) {
-            System.out.println(answer);
-            return;
-        }
-
-        // The AI answers one line per match, like "3: <matching line>"
+        // Ask the AI in batches so it stays accurate (too many songs at once makes it miss things)
         ArrayList<Song> matches = new ArrayList<>();
-        for (String line : answer.split("\n")) {
-            // Remove extra stuff the AI sometimes adds, like "**" or "SONG " before the number
-            line = line.replace("*", "").replaceFirst("(?i)^song\\s*", "").trim();
-            if (line.matches("\\d+:.*")) {
-                int number = Integer.parseInt(line.substring(0, line.indexOf(":")));
-                if (number >= 1 && number <= songsWithLyrics.size()) {
-                    Song song = songsWithLyrics.get(number - 1);
-                    if (!matches.contains(song)) {
-                        song.setMatchingLine(line.substring(line.indexOf(":") + 1).trim());
-                        matches.add(song);
-                    }
-                }
+        int totalBatches = (songsWithLyrics.size() + BATCH_SIZE - 1) / BATCH_SIZE;
+        for (int start = 0; start < songsWithLyrics.size(); start += BATCH_SIZE) {
+            int end = Math.min(start + BATCH_SIZE, songsWithLyrics.size());
+            ArrayList<Song> batchSongs = new ArrayList<>(songsWithLyrics.subList(start, end));
+            ArrayList<String> batchLyrics = new ArrayList<>(lyricsList.subList(start, end));
+
+            int batchNumber = start / BATCH_SIZE + 1;
+            System.out.println("Asking the AI (batch " + batchNumber + "/" + totalBatches + ")...");
+            String answer = askAI(buildPrompt(batchSongs, batchLyrics, search));
+            if (answer.startsWith("ERROR")) {
+                // Stop asking the AI, but keep whatever matches we already found
+                System.out.println(answer);
+                break;
             }
+            addMatches(answer, batchSongs, matches);
         }
 
         // Backup check: if the search words literally appear in a lyric line, count it even if the AI missed it
@@ -181,6 +178,24 @@ public class Main {
             System.out.println("#" + song.getPopularityRank() + " " + song.getTitle() + " by " + song.getArtist());
             System.out.println("   \"" + song.getMatchingLine() + "\"");
             System.out.println("   " + song.getUrl());
+        }
+    }
+
+    // Reads the AI's answer (lines like "3: <matching line>") and adds those songs to matches
+    static void addMatches(String answer, ArrayList<Song> batchSongs, ArrayList<Song> matches) {
+        for (String line : answer.split("\n")) {
+            // Remove extra stuff the AI sometimes adds, like "**" or "SONG " before the number
+            line = line.replace("*", "").replaceFirst("(?i)^song\\s*", "").trim();
+            if (line.matches("\\d+:.*")) {
+                int number = Integer.parseInt(line.substring(0, line.indexOf(":")));
+                if (number >= 1 && number <= batchSongs.size()) {
+                    Song song = batchSongs.get(number - 1);
+                    if (!matches.contains(song)) {
+                        song.setMatchingLine(line.substring(line.indexOf(":") + 1).trim());
+                        matches.add(song);
+                    }
+                }
+            }
         }
     }
 
@@ -242,24 +257,37 @@ public class Main {
         return -1;
     }
 
-    // Gets the artist's songs, most popular first, as Song objects
+    // Gets the artist's songs, most popular first, as Song objects.
+    // Genius only gives 50 songs per "page", so this keeps loading pages until it has enough.
     static ArrayList<Song> getTopSongs(int artistId, int count) throws Exception {
-        String json = get("https://api.genius.com/artists/" + artistId
-                + "/songs?sort=popularity&per_page=" + count);
-
-        JsonArray songList = JsonParser.parseString(json).getAsJsonObject()
-                .getAsJsonObject("response")
-                .getAsJsonArray("songs");
-
         ArrayList<Song> songs = new ArrayList<>();
+        int page = 1;
         int rank = 1;
-        for (JsonElement element : songList) {
-            JsonObject s = element.getAsJsonObject();
-            String title = s.get("title").getAsString();
-            String mainArtist = s.getAsJsonObject("primary_artist").get("name").getAsString();
-            String url = s.get("url").getAsString();
-            songs.add(new Song(title, mainArtist, url, rank));
-            rank++;
+
+        while (songs.size() < count) {
+            String json = get("https://api.genius.com/artists/" + artistId
+                    + "/songs?sort=popularity&per_page=50&page=" + page);
+
+            JsonObject response = JsonParser.parseString(json).getAsJsonObject().getAsJsonObject("response");
+            JsonArray songList = response.getAsJsonArray("songs");
+
+            for (JsonElement element : songList) {
+                if (songs.size() >= count) {
+                    break;
+                }
+                JsonObject s = element.getAsJsonObject();
+                String title = s.get("title").getAsString();
+                String mainArtist = s.getAsJsonObject("primary_artist").get("name").getAsString();
+                String url = s.get("url").getAsString();
+                songs.add(new Song(title, mainArtist, url, rank));
+                rank++;
+            }
+
+            // next_page is null when there are no more songs
+            if (!response.has("next_page") || response.get("next_page").isJsonNull()) {
+                break;
+            }
+            page++;
         }
         return songs;
     }
@@ -296,7 +324,7 @@ public class Main {
         return "";
     }
 
-    // Puts every song's lyrics into one numbered prompt for the AI
+    // Puts a batch of songs' lyrics into one numbered prompt for the AI
     static String buildPrompt(ArrayList<Song> songs, ArrayList<String> lyricsList, String search) {
         StringBuilder prompt = new StringBuilder();
         prompt.append("You are checking song lyrics for a search.\n");
@@ -339,7 +367,7 @@ public class Main {
                 .build();
 
         HttpResponse<String> response = null;
-        for (int attempt = 1; attempt <= 3; attempt++) {
+        for (int attempt = 1; attempt <= 4; attempt++) {
             response = client.send(request, HttpResponse.BodyHandlers.ofString());
             if (response.statusCode() != 429) {
                 break;
