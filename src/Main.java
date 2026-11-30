@@ -191,7 +191,9 @@ public class Main {
                 if (number >= 1 && number <= batchSongs.size()) {
                     Song song = batchSongs.get(number - 1);
                     if (!matches.contains(song)) {
-                        song.setMatchingLine(line.substring(line.indexOf(":") + 1).trim());
+                        // The AI sometimes writes "\n" between two lyric lines; show it as " / " instead
+                        String matchingLine = line.substring(line.indexOf(":") + 1).trim().replace("\\n", " / ");
+                        song.setMatchingLine(matchingLine);
                         matches.add(song);
                     }
                 }
