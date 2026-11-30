@@ -3,6 +3,7 @@ public class Song {
     private String artist;
     private String url;
     private int popularityRank;
+    private String matchingLine;
 
     public Song(String title, String artist, String url, int popularityRank) {
         this.title = title;
@@ -25,5 +26,13 @@ public class Song {
 
     public int getPopularityRank() {
         return popularityRank;
+    }
+
+    public String getMatchingLine() {
+        return matchingLine;
+    }
+
+    public void setMatchingLine(String matchingLine) {
+        this.matchingLine = matchingLine;
     }
 }

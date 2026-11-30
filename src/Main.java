@@ -10,6 +10,7 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Comparator;
 
 public class Main {
     static String token = System.getenv("GENIUS_ACCESS_TOKEN");
@@ -18,7 +19,7 @@ public class Main {
 
     public static void main(String[] args) throws Exception {
         String artist = "Lil Uzi Vert";
-        String search = "mentions cooking dope";
+        String search = "mentions standing on money";
 
         int artistId = findArtistId(artist);
         if (artistId == -1) {
@@ -28,17 +29,47 @@ public class Main {
 
         ArrayList<Song> songs = getTopSongs(artistId, 20);
 
-        // Test: ask the AI about the most popular song
-        Song first = songs.get(0);
-        String lyrics = getLyrics(first);
-        if (lyrics.isEmpty()) {
-            System.out.println("No lyrics found.");
-            return;
+        // Get lyrics for every song, keeping only the songs that have lyrics
+        ArrayList<Song> songsWithLyrics = new ArrayList<>();
+        ArrayList<String> lyricsList = new ArrayList<>();
+        for (Song song : songs) {
+            String lyrics = getLyrics(song);
+            if (!lyrics.isEmpty()) {
+                songsWithLyrics.add(song);
+                lyricsList.add(lyrics);
+            }
         }
 
-        System.out.println("Song: " + first.getTitle());
-        System.out.println("Search: " + search);
-        System.out.println("AI says: " + askAI(lyrics, search));
+        // Ask the AI about ALL the songs in one request
+        String answer = askAI(buildPrompt(songsWithLyrics, lyricsList, search));
+        if (answer.startsWith("ERROR")) {
+            System.out.println(answer);
+            return;
+        }
+        System.out.println("AI raw answer:\n" + answer);
+
+        // The AI answers one line per match, like "3: <matching line>"
+        ArrayList<Song> matches = new ArrayList<>();
+        for (String line : answer.split("\n")) {
+            // Remove extra stuff the AI sometimes adds, like "**" or "SONG " before the number
+            line = line.replace("*", "").replaceFirst("(?i)^song\\s*", "").trim();
+            if (line.matches("\\d+:.*")) {
+                int number = Integer.parseInt(line.substring(0, line.indexOf(":")));
+                if (number >= 1 && number <= songsWithLyrics.size()) {
+                    Song song = songsWithLyrics.get(number - 1);
+                    song.setMatchingLine(line.substring(line.indexOf(":") + 1).trim());
+                    matches.add(song);
+                }
+            }
+        }
+
+        // Sort matches from most to least popular
+        matches.sort(Comparator.comparingInt(Song::getPopularityRank));
+
+        System.out.println("Found " + matches.size() + " matching songs:");
+        for (Song song : matches) {
+            System.out.println(song.getPopularityRank() + ". " + song.getTitle() + " - \"" + song.getMatchingLine() + "\"");
+        }
     }
 
     // Sends a request to Genius and returns the JSON text
@@ -121,14 +152,23 @@ public class Main {
         return "";
     }
 
-    // Asks Gemini if the lyrics match the search. Returns "YES: <line>" or "NO"
-    static String askAI(String lyrics, String search) throws Exception {
-        String prompt = "Here are song lyrics:\n\n" + lyrics
-                + "\n\nDoes this song match this search: \"" + search + "\"?"
-                + "\nReply with ONLY one of these formats:"
-                + "\nYES: <the single best matching line from the lyrics>"
-                + "\nNO";
+    // Puts every song's lyrics into one numbered prompt for the AI
+    static String buildPrompt(ArrayList<Song> songs, ArrayList<String> lyricsList, String search) {
+        StringBuilder prompt = new StringBuilder();
+        prompt.append("Search: \"").append(search).append("\"\n\n");
+        prompt.append("Below are numbered songs with their lyrics.\n\n");
+        for (int i = 0; i < songs.size(); i++) {
+            prompt.append("=== SONG ").append(i + 1).append(": ").append(songs.get(i).getTitle()).append(" ===\n");
+            prompt.append(lyricsList.get(i)).append("\n\n");
+        }
+        prompt.append("For every song that matches the search, write one line in exactly this format:\n");
+        prompt.append("<song number>: <the single best matching line from that song's lyrics>\n");
+        prompt.append("Only list songs that match. If no songs match, reply with NONE.");
+        return prompt.toString();
+    }
 
+    // Sends a prompt to Gemini and returns its answer (or "ERROR: ..." if something went wrong)
+    static String askAI(String prompt) throws Exception {
         // Build the JSON body Gemini expects: {"contents":[{"parts":[{"text": prompt}]}]}
         JsonObject part = new JsonObject();
         part.addProperty("text", prompt);
@@ -142,12 +182,22 @@ public class Main {
         body.add("contents", contents);
 
         HttpRequest request = HttpRequest.newBuilder()
-                .uri(URI.create("https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash:generateContent"))
+                .uri(URI.create("https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent"))
                 .header("Content-Type", "application/json")
                 .header("x-goog-api-key", geminiKey)
                 .POST(HttpRequest.BodyPublishers.ofString(body.toString()))
                 .build();
-        HttpResponse<String> response = client.send(request, HttpResponse.BodyHandlers.ofString());
+
+        // If we hit the per-minute limit (429), wait and try again
+        HttpResponse<String> response = null;
+        for (int attempt = 1; attempt <= 3; attempt++) {
+            response = client.send(request, HttpResponse.BodyHandlers.ofString());
+            if (response.statusCode() != 429) {
+                break;
+            }
+            System.out.println("Rate limit hit, waiting 20 seconds...");
+            Thread.sleep(20000);
+        }
 
         // Dig out the AI's answer: candidates[0].content.parts[0].text
         JsonObject json = JsonParser.parseString(response.body()).getAsJsonObject();
